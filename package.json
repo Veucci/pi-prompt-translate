@@ -1,8 +1,17 @@
 {
   "name": "pi-prompt-translate",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Translate user prompts to a configurable target language in the Pi coding agent",
   "type": "module",
+  "author": "Veucci",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Veucci/pi-prompt-translate"
+  },
+  "homepage": "https://efeozkan.com.tr/blog/pi-prompt-translate-extension",
+  "bugs": {
+    "url": "https://github.com/Veucci/pi-prompt-translate/issues"
+  },
   "keywords": [
     "pi-package"
   ],
