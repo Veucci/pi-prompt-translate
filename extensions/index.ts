@@ -1,9 +1,10 @@
 /**
  * Prompt Translate Extension for Pi Coding Agent
  *
- * Intercepts user input before it reaches the agent. When enabled, every prompt
- * is translated to the configured target language using the active LLM model,
- * then the translated text is sent as the user message.
+ * When enabled, user text is tagged as `[Translating your Prompt...] :` plus the
+ * prompt on the next line; translation runs asynchronously, then we update the same bubble via
+ * Pi TUI `Markdown.setText`. The `context` hook still translates for the LLM if this
+ * finishes late. Interactive-only: needs a captured root `TUI` from `setWidget`.
  *
  * Features:
  * - Toggle on/off via /translate-toggle
@@ -12,12 +13,9 @@
  * - Lightweight: uses a single-turn LLM call with minimal token usage
  */
 
-import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
-import {
-  completeSimple,
-  type ImageContent,
-  type SimpleStreamOptions,
-} from "@mariozechner/pi-ai";
+import type { ExtensionContext, ExtensionAPI } from "@mariozechner/pi-coding-agent";
+import { completeSimple, type Model, type SimpleStreamOptions } from "@mariozechner/pi-ai";
+import { Container, Markdown, type TUI } from "@mariozechner/pi-tui";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -68,6 +66,84 @@ function saveState(state: ExtensionState): void {
 // Translation
 // ------------------------------------------------------------------------------
 
+/**
+ * First line marker; body follows (optional newlines). Space before `:` so CommonMark
+ * does not treat `[…]:` as a link reference definition (that swallows the next lines → empty bubble).
+ */
+const TRANSLATING_HEADER = "[Translating your Prompt...] :";
+
+function wrapTranslatingPrompt(text: string): string {
+  return `${TRANSLATING_HEADER}\n${text}`;
+}
+
+function unwrapTranslatingPrompt(text: string): string | undefined {
+  if (!text.startsWith(TRANSLATING_HEADER)) {
+    return undefined;
+  }
+  return text.slice(TRANSLATING_HEADER.length).replace(/^\n+/, "");
+}
+
+function getUserMessagePlainText(message: {
+  role: string;
+  content: unknown;
+}): string {
+  if (message.role !== "user") {
+    return "";
+  }
+  const content = message.content;
+  if (typeof content === "string") {
+    return content;
+  }
+  if (!Array.isArray(content)) {
+    return "";
+  }
+  const parts: string[] = [];
+  for (const block of content) {
+    if (typeof block === "object" && block !== null && "type" in block && block.type === "text" && "text" in block) {
+      parts.push(String((block as { text: string }).text));
+    }
+  }
+  return parts.join("\n");
+}
+
+function setUserMessagePlainText(
+  message: { role: string; content: unknown },
+  text: string,
+): void {
+  if (message.role !== "user") {
+    return;
+  }
+  const content = message.content;
+  if (typeof content === "string") {
+    (message as { content: string }).content = text;
+    return;
+  }
+  if (!Array.isArray(content)) {
+    return;
+  }
+  const next: typeof content = [];
+  let mergedIntoFirstText = false;
+  for (const block of content) {
+    if (
+      typeof block === "object" &&
+      block !== null &&
+      "type" in block &&
+      block.type === "text"
+    ) {
+      if (!mergedIntoFirstText) {
+        next.push({ ...block, text });
+        mergedIntoFirstText = true;
+      }
+      continue;
+    }
+    next.push(block);
+  }
+  if (!mergedIntoFirstText) {
+    next.push({ type: "text", text });
+  }
+  (message as { content: typeof next }).content = next;
+}
+
 async function translateText(
   text: string,
   targetLang: string,
@@ -91,7 +167,7 @@ async function translateText(
   };
 
   const response = await completeSimple(model, context, {
-    reasoning: "minimal",
+    reasoning: "low",
     ...streamOptions,
   });
 
@@ -110,16 +186,236 @@ async function translateText(
   return trimmed.length > 0 ? trimmed : text;
 }
 
+/** Dedupe concurrent translates (`message_start` + `context` may overlap). */
+function translationInflightKey(targetLang: string, original: string): string {
+  return `${targetLang}\u0000${original}`;
+}
+
+function translateOnce(
+  original: string,
+  targetLang: string,
+  model: NonNullable<Parameters<typeof completeSimple>[0]>,
+  streamOptions: SimpleStreamOptions | undefined,
+  inflight: Map<string, Promise<string>>,
+): Promise<string> {
+  const key = translationInflightKey(targetLang, original);
+  let pending = inflight.get(key);
+  if (!pending) {
+    pending = translateText(original, targetLang, model, streamOptions).finally(() => {
+      inflight.delete(key);
+    });
+    inflight.set(key, pending);
+  }
+  return pending;
+}
+
+async function resolveStreamOptions(ctx: Pick<ExtensionContext, "modelRegistry" | "model" | "signal">): Promise<
+  | { ok: true; model: Model; streamOptions: SimpleStreamOptions }
+  | { ok: false; reason: string }
+> {
+  const model = ctx.model;
+  if (!model) {
+    return { ok: false, reason: "no_model" };
+  }
+  const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
+  if (!auth.ok) {
+    return { ok: false, reason: auth.error };
+  }
+  const streamOptions: SimpleStreamOptions = {
+    reasoning: "low",
+  };
+  if (auth.apiKey !== undefined) {
+    streamOptions.apiKey = auth.apiKey;
+  }
+  if (auth.headers) {
+    streamOptions.headers = auth.headers;
+  }
+  const sig = ctx.signal;
+  if (sig) {
+    streamOptions.signal = sig;
+  }
+  return { ok: true, model, streamOptions };
+}
+
+function findLastUserMessage(
+  messages: ReadonlyArray<{ role: string; content: unknown }>,
+): { role: string; content: unknown } | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role === "user") {
+      return m;
+    }
+  }
+  return undefined;
+}
+
+/** Translate in-place when content is our `[Translating your Prompt...] :` wrapper (live message object). */
+async function translateWrappedUserMessageIfNeeded(
+  msg: { role: string; content: unknown },
+  ctx: Pick<ExtensionContext, "modelRegistry" | "model" | "signal" | "hasUI" | "ui">,
+  state: ExtensionState,
+  translateInflight: Map<string, Promise<string>>,
+  uiErrors: boolean,
+): Promise<void> {
+  if (msg.role !== "user") {
+    return;
+  }
+  const plain = getUserMessagePlainText(msg);
+  const original = unwrapTranslatingPrompt(plain);
+  if (original === undefined) {
+    return;
+  }
+
+  const resolved = await resolveStreamOptions(ctx);
+  if (!resolved.ok) {
+    if (uiErrors && ctx.hasUI) {
+      if (resolved.reason === "no_model") {
+        ctx.ui.notify("Prompt translate: no model selected, using original text", "warning");
+      }
+      else {
+        ctx.ui.notify(
+          `Translation skipped: ${resolved.reason}. Using original text.`,
+          "warning",
+        );
+      }
+    }
+    setUserMessagePlainText(msg, original);
+    return;
+  }
+
+  try {
+    const translated = await translateOnce(
+      original,
+      state.targetLang,
+      resolved.model,
+      resolved.streamOptions,
+      translateInflight,
+    );
+    setUserMessagePlainText(msg, translated);
+  }
+  catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const aborted =
+      err instanceof Error &&
+      (err.name === "AbortError" || message.toLowerCase().includes("abort"));
+    if (aborted) {
+      setUserMessagePlainText(msg, original);
+      return;
+    }
+    const hint =
+      message.includes("No API key")
+        ? " Add an API key in Pi settings or via an environment variable."
+        : "";
+    if (uiErrors && ctx.hasUI) {
+      ctx.ui.notify(`Translation failed: ${message}${hint}`, "error");
+    }
+    setUserMessagePlainText(msg, original);
+  }
+}
+
+// ------------------------------------------------------------------------------
+// TUI: same user bubble text after translate (Markdown#setText)
+// ------------------------------------------------------------------------------
+
+const TUI_CAPTURE_WIDGET_KEY = "__pi_prompt_translate_tui_capture__";
+
+let piRootTui: TUI | undefined;
+
+function capturePiRootTui(ctx: Pick<ExtensionContext, "hasUI" | "ui">): void {
+  if (piRootTui || !ctx.hasUI) {
+    return;
+  }
+  try {
+    ctx.ui.setWidget(TUI_CAPTURE_WIDGET_KEY, (tui) => {
+      piRootTui = tui;
+      return new Container();
+    });
+    ctx.ui.setWidget(TUI_CAPTURE_WIDGET_KEY, undefined);
+  }
+  catch {
+    piRootTui = undefined;
+  }
+}
+
+function collectMarkdownInstances(node: unknown, out: Markdown[]): void {
+  if (!node || typeof node !== "object") {
+    return;
+  }
+  if (node instanceof Markdown) {
+    out.push(node);
+    return;
+  }
+  const children = (node as { children?: unknown[] }).children;
+  if (!Array.isArray(children)) {
+    return;
+  }
+  for (const ch of children) {
+    collectMarkdownInstances(ch, out);
+  }
+}
+
+/** Match the bubble that still shows `previousPlain`, then swap to `newPlain`. */
+function patchUserBubbleMarkdown(root: unknown, previousPlain: string, newPlain: string): void {
+  if (!root || previousPlain === newPlain) {
+    return;
+  }
+  const blocks: Markdown[] = [];
+  collectMarkdownInstances(root, blocks);
+  const hits = blocks.filter((md) => md.text === previousPlain);
+  const target = hits[hits.length - 1];
+  target?.setText(newPlain);
+}
+
 // ------------------------------------------------------------------------------
 // Extension Factory
 // ------------------------------------------------------------------------------
 
 export default function (pi: ExtensionAPI) {
   const state = loadState();
+  const translateInflight = new Map<string, Promise<string>>();
+
+  pi.on("session_shutdown", () => {
+    piRootTui = undefined;
+  });
+
+  pi.on("message_start", (event, ctx) => {
+    if (!state.enabled || event.message.role !== "user") {
+      return;
+    }
+    const bubblePlainAtStart = getUserMessagePlainText(event.message);
+    if (unwrapTranslatingPrompt(bubblePlainAtStart) === undefined) {
+      return;
+    }
+    capturePiRootTui(ctx);
+    void (async () => {
+      await translateWrappedUserMessageIfNeeded(event.message, ctx, state, translateInflight, true);
+      const plainAfter = getUserMessagePlainText(event.message);
+      patchUserBubbleMarkdown(piRootTui, bubblePlainAtStart, plainAfter);
+      piRootTui?.requestRender();
+    })();
+  });
+
+  pi.on("context", async (event, ctx) => {
+    if (!state.enabled) {
+      return;
+    }
+    const messages = event.messages;
+    const msg = findLastUserMessage(messages);
+    if (!msg) {
+      return;
+    }
+    const plain = getUserMessagePlainText(msg);
+    if (unwrapTranslatingPrompt(plain) === undefined) {
+      return;
+    }
+    await translateWrappedUserMessageIfNeeded(msg, ctx, state, translateInflight, true);
+    return { messages };
+  });
 
   // Notify on session start
   pi.on("session_start", async (_event, ctx) => {
     if (state.enabled) {
+      capturePiRootTui(ctx);
       ctx.ui.notify(
         `Prompt translate: ON -> ${state.targetLang}`,
         "info",
@@ -127,9 +423,8 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
-  // Intercept user input
-  pi.on("input", async (event, ctx) => {
-    // Skip messages injected by this extension to avoid loops
+  // Tag input; bubble shows wrapper first; async translate + Markdown#setText; `context` = LLM fallback.
+  pi.on("input", (event, _ctx) => {
     if (event.source === "extension") {
       return { action: "continue" };
     }
@@ -138,58 +433,11 @@ export default function (pi: ExtensionAPI) {
       return { action: "continue" };
     }
 
-    const model = ctx.model;
-    if (!model) {
-      ctx.ui.notify("Prompt translate: no model selected, skipping", "warning");
-      return { action: "continue" };
-    }
-
-    ctx.ui.notify(`Translating to ${state.targetLang}...`, "info");
-
-    try {
-      const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
-      if (!auth.ok) {
-        ctx.ui.notify(
-          `Translation skipped: ${auth.error}. Add an API key for this model in Pi settings or ` +
-            `set the environment variable.`,
-          "warning",
-        );
-        return { action: "continue" };
-      }
-
-      const streamOptions: SimpleStreamOptions = {};
-      if (auth.apiKey !== undefined) {
-        streamOptions.apiKey = auth.apiKey;
-      }
-      if (auth.headers) {
-        streamOptions.headers = auth.headers;
-      }
-
-      const translated = await translateText(
-        event.text,
-        state.targetLang,
-        model,
-        streamOptions,
-      );
-
-      const content: ({ type: "text"; text: string } | ImageContent)[] = [
-        { type: "text", text: translated },
-      ];
-      if (event.images && event.images.length > 0) {
-        content.push(...event.images);
-      }
-
-      pi.sendUserMessage(content);
-      return { action: "handled" };
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      const hint =
-        message.includes("No API key")
-          ? " Add an API key in Pi settings or via an environment variable."
-          : "";
-      ctx.ui.notify(`Translation failed: ${message}${hint}`, "error");
-      return { action: "continue" };
-    }
+    return {
+      action: "transform",
+      text: wrapTranslatingPrompt(event.text),
+      images: event.images,
+    };
   });
 
   // Commands

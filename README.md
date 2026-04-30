@@ -121,10 +121,8 @@ Contributions are welcome. Please open an issue or pull request on GitHub.
 
 Areas for improvement:
 
-- Support for translating agent responses back to the user's language
 - Per-project language profiles
 - Translation caching to reduce API calls
-- Support for additional content types beyond text and images
 
 ## License
 

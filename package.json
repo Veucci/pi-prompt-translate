@@ -1,6 +1,6 @@
 {
   "name": "pi-prompt-translate",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Translate user prompts to a configurable target language in the Pi coding agent",
   "type": "module",
   "author": "Veucci",
@@ -23,7 +23,8 @@
   },
   "peerDependencies": {
     "@mariozechner/pi-ai": "*",
-    "@mariozechner/pi-coding-agent": "*"
+    "@mariozechner/pi-coding-agent": "*",
+    "@mariozechner/pi-tui": "*"
   },
   "license": "MIT"
 }
