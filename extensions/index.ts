@@ -13,7 +13,7 @@
  * - Lightweight: uses a single-turn LLM call with minimal token usage
  */
 
-import type { ExtensionContext, ExtensionAPI } from "@mariozechner/pi-coding-agent";
+import { ModelSelectorComponent, SettingsManager, type ExtensionContext, type ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import { completeSimple, type Model, type SimpleStreamOptions } from "@mariozechner/pi-ai";
 import { Container, Markdown, type TUI } from "@mariozechner/pi-tui";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -27,6 +27,7 @@ import { fileURLToPath } from "node:url";
 interface ExtensionState {
   enabled: boolean;
   targetLang: string;
+  translateModel?: string;
 }
 
 const DEFAULT_STATE: ExtensionState = {
@@ -48,6 +49,9 @@ function loadState(): ExtensionState {
       targetLang: typeof parsed.targetLang === "string" && parsed.targetLang.trim().length > 0
         ? parsed.targetLang.trim()
         : DEFAULT_STATE.targetLang,
+      translateModel: typeof parsed.translateModel === "string" && parsed.translateModel.trim().length > 0
+        ? parsed.translateModel.trim()
+        : undefined,
     };
   } catch {
     return { ...DEFAULT_STATE };
@@ -209,11 +213,28 @@ function translateOnce(
   return pending;
 }
 
-async function resolveStreamOptions(ctx: Pick<ExtensionContext, "modelRegistry" | "model" | "signal">): Promise<
+function getTranslateModel(
+  state: ExtensionState,
+  ctx: Pick<ExtensionContext, "modelRegistry" | "model">,
+): Model | undefined {
+  if (state.translateModel) {
+    const [provider, ...idParts] = state.translateModel.split("/");
+    const modelId = idParts.join("/");
+    if (provider && modelId) {
+      const found = ctx.modelRegistry.find(provider, modelId);
+      if (found) return found;
+    }
+  }
+  return ctx.model;
+}
+
+async function resolveStreamOptions(
+  model: Model | undefined,
+  ctx: Pick<ExtensionContext, "modelRegistry" | "signal">,
+): Promise<
   | { ok: true; model: Model; streamOptions: SimpleStreamOptions }
   | { ok: false; reason: string }
 > {
-  const model = ctx.model;
   if (!model) {
     return { ok: false, reason: "no_model" };
   }
@@ -266,7 +287,8 @@ async function translateWrappedUserMessageIfNeeded(
     return;
   }
 
-  const resolved = await resolveStreamOptions(ctx);
+  const model = getTranslateModel(state, ctx);
+  const resolved = await resolveStreamOptions(model, ctx);
   if (!resolved.ok) {
     if (uiErrors && ctx.hasUI) {
       if (resolved.reason === "no_model") {
@@ -473,10 +495,57 @@ export default function (pi: ExtensionAPI) {
   pi.registerCommand("translate-status", {
     description: "Show prompt translation status",
     handler: async (_args, ctx) => {
+      const model = getTranslateModel(state, ctx);
+      const modelLabel = model
+        ? state.translateModel
+          ? `${model.name} (${model.provider}/${model.id})`
+          : `${model.name} (session model)`
+        : "none";
       ctx.ui.notify(
-        `Translate: ${state.enabled ? "ON" : "OFF"} | Target: ${state.targetLang}`,
+        `Translate: ${state.enabled ? "ON" : "OFF"} | Target: ${state.targetLang} | Model: ${modelLabel}`,
         "info",
       );
+    },
+  });
+
+  pi.registerCommand("translate-model", {
+    description: "Select a model for translation, or type 'reset' to use the session model",
+    handler: async (args, ctx) => {
+      const arg = args.trim().toLowerCase();
+      if (arg === "reset" || arg === "default") {
+        state.translateModel = undefined;
+        saveState(state);
+        ctx.ui.notify("Translate model reset to session model", "info");
+        return;
+      }
+
+      if (!ctx.hasUI) {
+        ctx.ui.notify("Model selector requires interactive mode", "warning");
+        return;
+      }
+
+      const model = await ctx.ui.custom<Model | undefined>((tui, _theme, _kb, done) => {
+        const settingsManager = SettingsManager.inMemory();
+        const currentModel = getTranslateModel(state, ctx);
+        const selector = new ModelSelectorComponent(
+          tui,
+          currentModel,
+          settingsManager,
+          ctx.modelRegistry,
+          [],
+          (selected) => done(selected),
+          () => done(undefined),
+        );
+        return selector;
+      }, { overlay: true });
+
+      if (!model) {
+        return;
+      }
+
+      state.translateModel = `${model.provider}/${model.id}`;
+      saveState(state);
+      ctx.ui.notify(`Translate model: ${model.name} (${model.provider}/${model.id})`, "info");
     },
   });
 }

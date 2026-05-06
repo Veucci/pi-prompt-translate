@@ -9,7 +9,8 @@ A lightweight extension for the [Pi Coding Agent](https://github.com/mariozechne
 - **Seamless Integration** — Intercepts user input transparently; no changes to your workflow
 - **Smart Preservation** — Code blocks, file paths, variable names, and technical terms remain untouched
 - **Active LLM Reuse** — Leverages your currently selected model for translation; no extra API keys needed
-- **Persistent State** — Toggle and language settings survive across sessions
+- **Dedicated Translate Model** — Optionally use a different model just for translation (e.g., a fast/cheap model) while keeping your main coding model unchanged
+- **Persistent State** — Toggle, language, and model settings survive across sessions
 - **Minimal Footprint** — Single-turn LLM call with minimal token overhead
 
 ## Installation
@@ -43,13 +44,15 @@ Enable or disable the extension at any time with `pi config`.
 
 ## Usage
 
-Three slash commands control the extension:
+Four slash commands control the extension:
 
 | Command | Description | Example |
 |---------|-------------|---------|
 | `/translate-toggle` | Enable or disable prompt translation | `/translate-toggle` |
 | `/translate-lang <language>` | Set the target language | `/translate-lang English` |
-| `/translate-status` | Show current status and target language | `/translate-status` |
+| `/translate-model` | Open the model selector to choose a translation model | `/translate-model` |
+| `/translate-model reset` | Reset to using the session's current model for translation | `/translate-model reset` |
+| `/translate-status` | Show current status, target language, and model | `/translate-status` |
 
 ### Quick Start
 
@@ -63,7 +66,13 @@ Three slash commands control the extension:
    /translate-lang English
    ```
 
-3. Type naturally in your preferred language. The extension translates your prompt before the agent sees it.
+3. *(Optional)* Choose a different model for translation:
+   ```
+   /translate-model
+   ```
+   This opens Pi's built-in model selector. The model you pick here is used **only** for translation — your main coding model stays unchanged. Run `/translate-model reset` to go back to the session model.
+
+4. Type naturally in your preferred language. The extension translates your prompt before the agent sees it.
 
 ### Example Flow
 
@@ -89,7 +98,8 @@ State is stored in `extensions/state.json` inside the package directory:
 ```json
 {
   "enabled": true,
-  "targetLang": "English"
+  "targetLang": "English",
+  "translateModel": "anthropic/claude-4-5-haiku"
 }
 ```
 
