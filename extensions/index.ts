@@ -13,9 +13,9 @@
  * - Lightweight: uses a single-turn LLM call with minimal token usage
  */
 
-import { ModelSelectorComponent, SettingsManager, type ExtensionContext, type ExtensionAPI } from "@mariozechner/pi-coding-agent";
-import { completeSimple, type Model, type SimpleStreamOptions } from "@mariozechner/pi-ai";
-import { Container, Markdown, type TUI } from "@mariozechner/pi-tui";
+import { ModelSelectorComponent, SettingsManager, type ExtensionContext, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { completeSimple, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
+import { Container, Markdown, type TUI } from "@earendil-works/pi-tui";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
