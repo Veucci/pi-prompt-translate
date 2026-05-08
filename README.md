@@ -2,7 +2,7 @@
 
 When you think in your native language but have to prompt in English, things get tedious fast. Writing prompts in your mother tongue often confused the model, it would mix languages, lose context, or respond inconsistently. The cleanest solution was always to write everything in English, but after a while, constantly translating your own thoughts before even typing them becomes its own cognitive overhead. So I built this extension to handle that translation step automatically, letting me think naturally and prompt freely.
 
-A lightweight extension for the [Pi Coding Agent](https://github.com/mariozechner/pi-coding-agent) that translates user prompts into a configurable target language before they reach the agent. Perfect for multilingual developers who prefer to think and type in their native language while working with English-centric AI coding assistants.
+A lightweight extension for the [Pi Coding Agent](https://github.com/earendil-works/pi-mono) that translates user prompts into a configurable target language before they reach the agent. Perfect for multilingual developers who prefer to think and type in their native language while working with English-centric AI coding assistants.
 
 ## Features
 
@@ -107,7 +107,7 @@ You can edit this file directly when Pi is not running, or use the slash command
 
 ## Requirements
 
-- [Pi Coding Agent](https://github.com/mariozechner/pi-coding-agent)
+- [Pi Coding Agent](https://github.com/earendil-works/pi-mono)
 - A configured LLM model with a valid API key (the extension reuses your existing Pi model configuration)
 
 ## Architecture
@@ -140,4 +140,4 @@ MIT
 
 ## Acknowledgments
 
-Built for the Pi Coding Agent ecosystem using the `@mariozechner/pi-coding-agent` and `@mariozechner/pi-ai` SDKs.
+Built for the Pi Coding Agent ecosystem using the `@earendil-works/pi-coding-agent` and `@earendil-works/pi-ai` SDKs.
