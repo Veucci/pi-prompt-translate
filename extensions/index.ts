@@ -28,11 +28,15 @@ interface ExtensionState {
   enabled: boolean;
   targetLang: string;
   translateModel?: string;
+  responseEnabled: boolean;
+  responseTargetLang: string;
 }
 
 const DEFAULT_STATE: ExtensionState = {
   enabled: false,
   targetLang: "English",
+  responseEnabled: false,
+  responseTargetLang: "Chinese",
 };
 
 const STATE_PATH = join(dirname(fileURLToPath(import.meta.url)), "state.json");
@@ -49,6 +53,12 @@ function loadState(): ExtensionState {
       targetLang: typeof parsed.targetLang === "string" && parsed.targetLang.trim().length > 0
         ? parsed.targetLang.trim()
         : DEFAULT_STATE.targetLang,
+      responseEnabled: typeof parsed.responseEnabled === "boolean"
+        ? parsed.responseEnabled
+        : DEFAULT_STATE.responseEnabled,
+      responseTargetLang: typeof parsed.responseTargetLang === "string" && parsed.responseTargetLang.trim().length > 0
+        ? parsed.responseTargetLang.trim()
+        : DEFAULT_STATE.responseTargetLang,
       translateModel: typeof parsed.translateModel === "string" && parsed.translateModel.trim().length > 0
         ? parsed.translateModel.trim()
         : undefined,
@@ -92,6 +102,29 @@ function getUserMessagePlainText(message: {
   content: unknown;
 }): string {
   if (message.role !== "user") {
+    return "";
+  }
+  const content = message.content;
+  if (typeof content === "string") {
+    return content;
+  }
+  if (!Array.isArray(content)) {
+    return "";
+  }
+  const parts: string[] = [];
+  for (const block of content) {
+    if (typeof block === "object" && block !== null && "type" in block && block.type === "text" && "text" in block) {
+      parts.push(String((block as { text: string }).text));
+    }
+  }
+  return parts.join("\n");
+}
+
+function getAssistantMessagePlainText(message: {
+  role: string;
+  content: unknown;
+}): string {
+  if (message.role !== "assistant") {
     return "";
   }
   const content = message.content;
@@ -156,7 +189,7 @@ async function translateText(
 ): Promise<string> {
   const context = {
     systemPrompt:
-      `Translate the following user message to ${targetLang}. ` +
+      `Translate the following message to ${targetLang}. ` +
       `Preserve all code blocks, file paths, variable names, technical terms, and concepts exactly. ` +
       `Only translate natural language portions. ` +
       `Do NOT add explanations, thinking, or commentary. ` +
