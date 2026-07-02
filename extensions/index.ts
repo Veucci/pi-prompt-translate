@@ -459,69 +459,71 @@ export default function (pi: ExtensionAPI) {
     })();
   });
 
-  pi.on("message_end", async (event, ctx) => {
+  pi.on("message_end", (event, ctx) => {
     if (!state.responseEnabled || event.message.role !== "assistant") {
       return;
     }
 
-    const original = getAssistantMessagePlainText(event.message).trim();
-    if (!original) {
+    const original = getAssistantMessagePlainText(event.message);
+    if (!original.trim()) {
       return;
     }
 
     capturePiRootTui(ctx);
 
-    const model = getTranslateModel(state, ctx);
-    const resolved = await resolveStreamOptions(model, ctx);
-    if (!resolved.ok) {
-      if (ctx.hasUI) {
-        if (resolved.reason === "no_model") {
-          ctx.ui.notify("Response translate: no model selected, using original text", "warning");
+    void (async () => {
+      const model = getTranslateModel(state, ctx);
+      const resolved = await resolveStreamOptions(model, ctx);
+      if (!resolved.ok) {
+        if (ctx.hasUI) {
+          if (resolved.reason === "no_model") {
+            ctx.ui.notify("Response translate: no model selected, using original text", "warning");
+          }
+          else {
+            ctx.ui.notify(
+              `Response translation skipped: ${resolved.reason}. Using original text.`,
+              "warning",
+            );
+          }
         }
-        else {
-          ctx.ui.notify(
-            `Response translation skipped: ${resolved.reason}. Using original text.`,
-            "warning",
-          );
-        }
-      }
-      return;
-    }
-
-    try {
-      const translated = await translateOnce(
-        original,
-        state.responseTargetLang,
-        resolved.model,
-        resolved.streamOptions,
-        translateInflight,
-      );
-
-      lastAssistantTranslation = {
-        original,
-        translated,
-        showingTranslated: translated !== original,
-      };
-
-      patchMessageBubbleMarkdown(piRootTui, original, translated);
-      piRootTui?.requestRender();
-    }
-    catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      const aborted =
-        err instanceof Error &&
-        (err.name === "AbortError" || message.toLowerCase().includes("abort"));
-      if (aborted) {
         return;
       }
-      const hint =
-        message.includes("No API key")
-          ? " Add an API key in Pi settings or via an environment variable."
-          : "";
-      if (ctx.hasUI) {
-        ctx.ui.notify(`Response translation failed: ${message}${hint}`, "error");
+
+      try {
+        const translated = await translateOnce(
+          original,
+          state.responseTargetLang,
+          resolved.model,
+          resolved.streamOptions,
+          translateInflight,
+        );
+
+        lastAssistantTranslation = {
+          original,
+          translated,
+          showingTranslated: translated !== original,
+        };
+
+        patchMessageBubbleMarkdown(piRootTui, original, translated);
+        piRootTui?.requestRender();
       }
-    }
+      catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const aborted =
+          err instanceof Error &&
+          (err.name === "AbortError" || message.toLowerCase().includes("abort"));
+        if (aborted) {
+          return;
+        }
+        const hint =
+          message.includes("No API key")
+            ? " Add an API key in Pi settings or via an environment variable."
+            : "";
+        if (ctx.hasUI) {
+          ctx.ui.notify(`Response translation failed: ${message}${hint}`, "error");
+        }
+      }
+    })();
   });
 
   pi.on("context", async (event, ctx) => {
