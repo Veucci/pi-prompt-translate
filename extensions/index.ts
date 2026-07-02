@@ -376,6 +376,14 @@ const TUI_CAPTURE_WIDGET_KEY = "__pi_prompt_translate_tui_capture__";
 
 let piRootTui: TUI | undefined;
 
+interface LastAssistantTranslation {
+  original: string;
+  translated: string;
+  showingTranslated: boolean;
+}
+
+let lastAssistantTranslation: LastAssistantTranslation | undefined;
+
 function capturePiRootTui(ctx: Pick<ExtensionContext, "hasUI" | "ui">): void {
   if (piRootTui || !ctx.hasUI) {
     return;
@@ -410,7 +418,7 @@ function collectMarkdownInstances(node: unknown, out: Markdown[]): void {
 }
 
 /** Match the bubble that still shows `previousPlain`, then swap to `newPlain`. */
-function patchUserBubbleMarkdown(root: unknown, previousPlain: string, newPlain: string): void {
+function patchMessageBubbleMarkdown(root: unknown, previousPlain: string, newPlain: string): void {
   if (!root || previousPlain === newPlain) {
     return;
   }
@@ -431,6 +439,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_shutdown", () => {
     piRootTui = undefined;
+    lastAssistantTranslation = undefined;
   });
 
   pi.on("message_start", (event, ctx) => {
@@ -445,9 +454,74 @@ export default function (pi: ExtensionAPI) {
     void (async () => {
       await translateWrappedUserMessageIfNeeded(event.message, ctx, state, translateInflight, true);
       const plainAfter = getUserMessagePlainText(event.message);
-      patchUserBubbleMarkdown(piRootTui, bubblePlainAtStart, plainAfter);
+      patchMessageBubbleMarkdown(piRootTui, bubblePlainAtStart, plainAfter);
       piRootTui?.requestRender();
     })();
+  });
+
+  pi.on("message_end", async (event, ctx) => {
+    if (!state.responseEnabled || event.message.role !== "assistant") {
+      return;
+    }
+
+    const original = getAssistantMessagePlainText(event.message).trim();
+    if (!original) {
+      return;
+    }
+
+    capturePiRootTui(ctx);
+
+    const model = getTranslateModel(state, ctx);
+    const resolved = await resolveStreamOptions(model, ctx);
+    if (!resolved.ok) {
+      if (ctx.hasUI) {
+        if (resolved.reason === "no_model") {
+          ctx.ui.notify("Response translate: no model selected, using original text", "warning");
+        }
+        else {
+          ctx.ui.notify(
+            `Response translation skipped: ${resolved.reason}. Using original text.`,
+            "warning",
+          );
+        }
+      }
+      return;
+    }
+
+    try {
+      const translated = await translateOnce(
+        original,
+        state.responseTargetLang,
+        resolved.model,
+        resolved.streamOptions,
+        translateInflight,
+      );
+
+      lastAssistantTranslation = {
+        original,
+        translated,
+        showingTranslated: translated !== original,
+      };
+
+      patchMessageBubbleMarkdown(piRootTui, original, translated);
+      piRootTui?.requestRender();
+    }
+    catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const aborted =
+        err instanceof Error &&
+        (err.name === "AbortError" || message.toLowerCase().includes("abort"));
+      if (aborted) {
+        return;
+      }
+      const hint =
+        message.includes("No API key")
+          ? " Add an API key in Pi settings or via an environment variable."
+          : "";
+      if (ctx.hasUI) {
+        ctx.ui.notify(`Response translation failed: ${message}${hint}`, "error");
+      }
+    }
   });
 
   pi.on("context", async (event, ctx) => {
