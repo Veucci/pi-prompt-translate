@@ -607,6 +607,20 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
+  pi.registerCommand("translate-all-toggle", {
+    description: "Toggle prompt and assistant response translation together",
+    handler: async (_args, ctx) => {
+      const enableBoth = !(state.enabled && state.responseEnabled);
+      state.enabled = enableBoth;
+      state.responseEnabled = enableBoth;
+      saveState(state);
+      ctx.ui.notify(
+        `Translate all: ${enableBoth ? "ON" : "OFF"} | Prompt -> ${state.targetLang} | Response -> ${state.responseTargetLang}`,
+        "info",
+      );
+    },
+  });
+
   pi.registerCommand("translate-lang", {
     description: "Set target translation language (e.g. English, French)",
     handler: async (args, ctx) => {
@@ -642,7 +656,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerCommand("translate-status", {
-    description: "Show prompt translation status",
+    description: "Show prompt and response translation status",
     handler: async (_args, ctx) => {
       const model = getTranslateModel(state, ctx);
       const modelLabel = model

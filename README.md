@@ -45,11 +45,12 @@ Enable or disable the extension at any time with `pi config`.
 
 ## Usage
 
-Seven slash commands control the extension:
+Eight slash commands control the extension:
 
 | Command | Description | Example |
 |---------|-------------|---------|
 | `/translate-toggle` | Enable or disable prompt translation | `/translate-toggle` |
+| `/translate-all-toggle` | Enable both prompt and assistant reply translation, or disable both if already enabled | `/translate-all-toggle` |
 | `/translate-lang <language>` | Set the target language | `/translate-lang English` |
 | `/translate-model` | Open the model selector to choose a translation model | `/translate-model` |
 | `/translate-model reset` | Reset to using the session's current model for translation | `/translate-model reset` |
@@ -62,8 +63,9 @@ Seven slash commands control the extension:
 
 1. Enable translation:
    ```
-   /translate-toggle
+   /translate-all-toggle
    ```
+   This turns on both prompt translation and assistant reply translation. Run it again to turn both off.
 
 2. Set your target language (default is `English`):
    ```
