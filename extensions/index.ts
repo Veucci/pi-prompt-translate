@@ -584,6 +584,18 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
+  pi.registerCommand("translate-response-toggle", {
+    description: "Toggle assistant response translation on/off",
+    handler: async (_args, ctx) => {
+      state.responseEnabled = !state.responseEnabled;
+      saveState(state);
+      ctx.ui.notify(
+        `Response translate: ${state.responseEnabled ? "ON" : "OFF"} -> ${state.responseTargetLang}`,
+        "info",
+      );
+    },
+  });
+
   pi.registerCommand("translate-lang", {
     description: "Set target translation language (e.g. English, French)",
     handler: async (args, ctx) => {
@@ -601,6 +613,23 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
+  pi.registerCommand("translate-response-lang", {
+    description: "Set assistant response translation language (e.g. Chinese, English)",
+    handler: async (args, ctx) => {
+      const lang = args.trim();
+      if (!lang) {
+        ctx.ui.notify(
+          `Response target: ${state.responseTargetLang}. Usage: /translate-response-lang <language>`,
+          "warning",
+        );
+        return;
+      }
+      state.responseTargetLang = lang;
+      saveState(state);
+      ctx.ui.notify(`Response target language: ${lang}`, "info");
+    },
+  });
+
   pi.registerCommand("translate-status", {
     description: "Show prompt translation status",
     handler: async (_args, ctx) => {
@@ -611,7 +640,35 @@ export default function (pi: ExtensionAPI) {
           : `${model.name} (session model)`
         : "none";
       ctx.ui.notify(
-        `Translate: ${state.enabled ? "ON" : "OFF"} | Target: ${state.targetLang} | Model: ${modelLabel}`,
+        `Prompt translate: ${state.enabled ? "ON" : "OFF"} -> ${state.targetLang} | Response translate: ${state.responseEnabled ? "ON" : "OFF"} -> ${state.responseTargetLang} | Model: ${modelLabel}`,
+        "info",
+      );
+    },
+  });
+
+  pi.registerCommand("translate-last-toggle", {
+    description: "Toggle the last assistant reply between original and translated text",
+    handler: async (_args, ctx) => {
+      if (!lastAssistantTranslation) {
+        ctx.ui.notify("No translated assistant reply to toggle", "warning");
+        return;
+      }
+
+      capturePiRootTui(ctx);
+
+      const previous = lastAssistantTranslation.showingTranslated
+        ? lastAssistantTranslation.translated
+        : lastAssistantTranslation.original;
+      const next = lastAssistantTranslation.showingTranslated
+        ? lastAssistantTranslation.original
+        : lastAssistantTranslation.translated;
+
+      patchMessageBubbleMarkdown(piRootTui, previous, next);
+      piRootTui?.requestRender();
+      lastAssistantTranslation.showingTranslated = !lastAssistantTranslation.showingTranslated;
+
+      ctx.ui.notify(
+        `Showing ${lastAssistantTranslation.showingTranslated ? "translated" : "original"} assistant reply`,
         "info",
       );
     },
