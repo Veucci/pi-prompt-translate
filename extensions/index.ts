@@ -28,11 +28,15 @@ interface ExtensionState {
   enabled: boolean;
   targetLang: string;
   translateModel?: string;
+  responseEnabled: boolean;
+  responseTargetLang: string;
 }
 
 const DEFAULT_STATE: ExtensionState = {
   enabled: false,
   targetLang: "English",
+  responseEnabled: false,
+  responseTargetLang: "Chinese",
 };
 
 const STATE_PATH = join(dirname(fileURLToPath(import.meta.url)), "state.json");
@@ -49,6 +53,12 @@ function loadState(): ExtensionState {
       targetLang: typeof parsed.targetLang === "string" && parsed.targetLang.trim().length > 0
         ? parsed.targetLang.trim()
         : DEFAULT_STATE.targetLang,
+      responseEnabled: typeof parsed.responseEnabled === "boolean"
+        ? parsed.responseEnabled
+        : DEFAULT_STATE.responseEnabled,
+      responseTargetLang: typeof parsed.responseTargetLang === "string" && parsed.responseTargetLang.trim().length > 0
+        ? parsed.responseTargetLang.trim()
+        : DEFAULT_STATE.responseTargetLang,
       translateModel: typeof parsed.translateModel === "string" && parsed.translateModel.trim().length > 0
         ? parsed.translateModel.trim()
         : undefined,
@@ -89,7 +99,7 @@ function unwrapTranslatingPrompt(text: string): string | undefined {
 
 function getUserMessagePlainText(message: {
   role: string;
-  content: unknown;
+  content?: unknown;
 }): string {
   if (message.role !== "user") {
     return "";
@@ -110,8 +120,31 @@ function getUserMessagePlainText(message: {
   return parts.join("\n");
 }
 
+function getAssistantMessagePlainText(message: {
+  role: string;
+  content?: unknown;
+}): string {
+  if (message.role !== "assistant") {
+    return "";
+  }
+  const content = message.content;
+  if (typeof content === "string") {
+    return content;
+  }
+  if (!Array.isArray(content)) {
+    return "";
+  }
+  const parts: string[] = [];
+  for (const block of content) {
+    if (typeof block === "object" && block !== null && "type" in block && block.type === "text" && "text" in block) {
+      parts.push(String((block as { text: string }).text));
+    }
+  }
+  return parts.join("\n");
+}
+
 function setUserMessagePlainText(
-  message: { role: string; content: unknown },
+  message: { role: string; content?: unknown },
   text: string,
 ): void {
   if (message.role !== "user") {
@@ -156,7 +189,7 @@ async function translateText(
 ): Promise<string> {
   const context = {
     systemPrompt:
-      `Translate the following user message to ${targetLang}. ` +
+      `Translate the following message to ${targetLang}. ` +
       `Preserve all code blocks, file paths, variable names, technical terms, and concepts exactly. ` +
       `Only translate natural language portions. ` +
       `Do NOT add explanations, thinking, or commentary. ` +
@@ -216,7 +249,7 @@ function translateOnce(
 function getTranslateModel(
   state: ExtensionState,
   ctx: Pick<ExtensionContext, "modelRegistry" | "model">,
-): Model | undefined {
+): Model<any> | undefined {
   if (state.translateModel) {
     const [provider, ...idParts] = state.translateModel.split("/");
     const modelId = idParts.join("/");
@@ -229,10 +262,10 @@ function getTranslateModel(
 }
 
 async function resolveStreamOptions(
-  model: Model | undefined,
+  model: Model<any> | undefined,
   ctx: Pick<ExtensionContext, "modelRegistry" | "signal">,
 ): Promise<
-  | { ok: true; model: Model; streamOptions: SimpleStreamOptions }
+  | { ok: true; model: Model<any>; streamOptions: SimpleStreamOptions }
   | { ok: false; reason: string }
 > {
   if (!model) {
@@ -259,8 +292,8 @@ async function resolveStreamOptions(
 }
 
 function findLastUserMessage(
-  messages: ReadonlyArray<{ role: string; content: unknown }>,
-): { role: string; content: unknown } | undefined {
+  messages: ReadonlyArray<{ role: string; content?: unknown }>,
+): { role: string; content?: unknown } | undefined {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
     if (m.role === "user") {
@@ -272,7 +305,7 @@ function findLastUserMessage(
 
 /** Translate in-place when content is our `[Translating your Prompt...] :` wrapper (live message object). */
 async function translateWrappedUserMessageIfNeeded(
-  msg: { role: string; content: unknown },
+  msg: { role: string; content?: unknown },
   ctx: Pick<ExtensionContext, "modelRegistry" | "model" | "signal" | "hasUI" | "ui">,
   state: ExtensionState,
   translateInflight: Map<string, Promise<string>>,
@@ -343,6 +376,14 @@ const TUI_CAPTURE_WIDGET_KEY = "__pi_prompt_translate_tui_capture__";
 
 let piRootTui: TUI | undefined;
 
+interface LastAssistantTranslation {
+  original: string;
+  translated: string;
+  showingTranslated: boolean;
+}
+
+let lastAssistantTranslation: LastAssistantTranslation | undefined;
+
 function capturePiRootTui(ctx: Pick<ExtensionContext, "hasUI" | "ui">): void {
   if (piRootTui || !ctx.hasUI) {
     return;
@@ -377,15 +418,19 @@ function collectMarkdownInstances(node: unknown, out: Markdown[]): void {
 }
 
 /** Match the bubble that still shows `previousPlain`, then swap to `newPlain`. */
-function patchUserBubbleMarkdown(root: unknown, previousPlain: string, newPlain: string): void {
+function patchMessageBubbleMarkdown(root: unknown, previousPlain: string, newPlain: string): boolean {
   if (!root || previousPlain === newPlain) {
-    return;
+    return false;
   }
   const blocks: Markdown[] = [];
   collectMarkdownInstances(root, blocks);
-  const hits = blocks.filter((md) => md.text === previousPlain);
+  const hits = blocks.filter((md) => (md as unknown as { text?: string }).text === previousPlain);
   const target = hits[hits.length - 1];
-  target?.setText(newPlain);
+  if (!target) {
+    return false;
+  }
+  target.setText(newPlain);
+  return true;
 }
 
 // ------------------------------------------------------------------------------
@@ -398,6 +443,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_shutdown", () => {
     piRootTui = undefined;
+    lastAssistantTranslation = undefined;
   });
 
   pi.on("message_start", (event, ctx) => {
@@ -412,8 +458,83 @@ export default function (pi: ExtensionAPI) {
     void (async () => {
       await translateWrappedUserMessageIfNeeded(event.message, ctx, state, translateInflight, true);
       const plainAfter = getUserMessagePlainText(event.message);
-      patchUserBubbleMarkdown(piRootTui, bubblePlainAtStart, plainAfter);
+      patchMessageBubbleMarkdown(piRootTui, bubblePlainAtStart, plainAfter);
       piRootTui?.requestRender();
+    })();
+  });
+
+  pi.on("message_end", (event, ctx) => {
+    if (!state.responseEnabled || event.message.role !== "assistant") {
+      return;
+    }
+
+    const original = getAssistantMessagePlainText(event.message);
+    if (!original.trim()) {
+      return;
+    }
+
+    if (!ctx.hasUI) {
+      return;
+    }
+    capturePiRootTui(ctx);
+    if (!piRootTui) {
+      return;
+    }
+    const root = piRootTui;
+
+    void (async () => {
+      const model = getTranslateModel(state, ctx);
+      const resolved = await resolveStreamOptions(model, ctx);
+      if (!resolved.ok) {
+        if (ctx.hasUI) {
+          if (resolved.reason === "no_model") {
+            ctx.ui.notify("Response translate: no model selected, using original text", "warning");
+          }
+          else {
+            ctx.ui.notify(
+              `Response translation skipped: ${resolved.reason}. Using original text.`,
+              "warning",
+            );
+          }
+        }
+        return;
+      }
+
+      try {
+        ctx.ui.notify(`Translating response to ${state.responseTargetLang}...`, "info");
+        const translated = await translateOnce(
+          original,
+          state.responseTargetLang,
+          resolved.model,
+          resolved.streamOptions,
+          translateInflight,
+        );
+
+        if (patchMessageBubbleMarkdown(root, original, translated)) {
+          lastAssistantTranslation = {
+            original,
+            translated,
+            showingTranslated: true,
+          };
+          root.requestRender();
+        }
+      }
+      catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const aborted =
+          err instanceof Error &&
+          (err.name === "AbortError" || message.toLowerCase().includes("abort"));
+        if (aborted) {
+          return;
+        }
+        const hint =
+          message.includes("No API key")
+            ? " Add an API key in Pi settings or via an environment variable."
+            : "";
+        if (ctx.hasUI) {
+          ctx.ui.notify(`Response translation failed: ${message}${hint}`, "error");
+        }
+      }
     })();
   });
 
@@ -475,6 +596,32 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
+  pi.registerCommand("translate-response-toggle", {
+    description: "Toggle assistant response translation on/off",
+    handler: async (_args, ctx) => {
+      state.responseEnabled = !state.responseEnabled;
+      saveState(state);
+      ctx.ui.notify(
+        `Response translate: ${state.responseEnabled ? "ON" : "OFF"} -> ${state.responseTargetLang}`,
+        "info",
+      );
+    },
+  });
+
+  pi.registerCommand("translate-all-toggle", {
+    description: "Toggle prompt and assistant response translation together",
+    handler: async (_args, ctx) => {
+      const enableBoth = !(state.enabled && state.responseEnabled);
+      state.enabled = enableBoth;
+      state.responseEnabled = enableBoth;
+      saveState(state);
+      ctx.ui.notify(
+        `Translate all: ${enableBoth ? "ON" : "OFF"} | Prompt -> ${state.targetLang} | Response -> ${state.responseTargetLang}`,
+        "info",
+      );
+    },
+  });
+
   pi.registerCommand("translate-lang", {
     description: "Set target translation language (e.g. English, French)",
     handler: async (args, ctx) => {
@@ -492,8 +639,25 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
+  pi.registerCommand("translate-response-lang", {
+    description: "Set assistant response translation language (e.g. Chinese, English)",
+    handler: async (args, ctx) => {
+      const lang = args.trim();
+      if (!lang) {
+        ctx.ui.notify(
+          `Response target: ${state.responseTargetLang}. Usage: /translate-response-lang <language>`,
+          "warning",
+        );
+        return;
+      }
+      state.responseTargetLang = lang;
+      saveState(state);
+      ctx.ui.notify(`Response target language: ${lang}`, "info");
+    },
+  });
+
   pi.registerCommand("translate-status", {
-    description: "Show prompt translation status",
+    description: "Show prompt and response translation status",
     handler: async (_args, ctx) => {
       const model = getTranslateModel(state, ctx);
       const modelLabel = model
@@ -502,7 +666,43 @@ export default function (pi: ExtensionAPI) {
           : `${model.name} (session model)`
         : "none";
       ctx.ui.notify(
-        `Translate: ${state.enabled ? "ON" : "OFF"} | Target: ${state.targetLang} | Model: ${modelLabel}`,
+        `Prompt translate: ${state.enabled ? "ON" : "OFF"} -> ${state.targetLang} | Response translate: ${state.responseEnabled ? "ON" : "OFF"} -> ${state.responseTargetLang} | Model: ${modelLabel}`,
+        "info",
+      );
+    },
+  });
+
+  pi.registerCommand("translate-last-toggle", {
+    description: "Toggle the last assistant reply between original and translated text",
+    handler: async (_args, ctx) => {
+      if (!lastAssistantTranslation) {
+        ctx.ui.notify("No translated assistant reply to toggle", "warning");
+        return;
+      }
+
+      capturePiRootTui(ctx);
+      if (!piRootTui) {
+        ctx.ui.notify("Cannot toggle assistant reply: UI unavailable", "warning");
+        return;
+      }
+      const root = piRootTui;
+
+      const previous = lastAssistantTranslation.showingTranslated
+        ? lastAssistantTranslation.translated
+        : lastAssistantTranslation.original;
+      const next = lastAssistantTranslation.showingTranslated
+        ? lastAssistantTranslation.original
+        : lastAssistantTranslation.translated;
+
+      if (!patchMessageBubbleMarkdown(root, previous, next)) {
+        ctx.ui.notify("Could not find assistant reply to toggle", "warning");
+        return;
+      }
+      root.requestRender();
+      lastAssistantTranslation.showingTranslated = !lastAssistantTranslation.showingTranslated;
+
+      ctx.ui.notify(
+        `Showing ${lastAssistantTranslation.showingTranslated ? "translated" : "original"} assistant reply`,
         "info",
       );
     },
@@ -524,7 +724,7 @@ export default function (pi: ExtensionAPI) {
         return;
       }
 
-      const model = await ctx.ui.custom<Model | undefined>((tui, _theme, _kb, done) => {
+      const model = await ctx.ui.custom<Model<any> | undefined>((tui, _theme, _kb, done) => {
         const settingsManager = SettingsManager.inMemory();
         const currentModel = getTranslateModel(state, ctx);
         const selector = new ModelSelectorComponent(

@@ -10,6 +10,7 @@ A lightweight extension for the [Pi Coding Agent](https://github.com/mariozechne
 - **Smart Preservation** — Code blocks, file paths, variable names, and technical terms remain untouched
 - **Active LLM Reuse** — Leverages your currently selected model for translation; no extra API keys needed
 - **Dedicated Translate Model** — Optionally use a different model just for translation (e.g., a fast/cheap model) while keeping your main coding model unchanged
+- **Assistant Reply Translation** — Optionally translates completed AI replies for display without changing saved conversation context
 - **Persistent State** — Toggle, language, and model settings survive across sessions
 - **Minimal Footprint** — Single-turn LLM call with minimal token overhead
 
@@ -44,22 +45,27 @@ Enable or disable the extension at any time with `pi config`.
 
 ## Usage
 
-Four slash commands control the extension:
+Eight slash commands control the extension:
 
 | Command | Description | Example |
 |---------|-------------|---------|
 | `/translate-toggle` | Enable or disable prompt translation | `/translate-toggle` |
+| `/translate-all-toggle` | Enable both prompt and assistant reply translation, or disable both if already enabled | `/translate-all-toggle` |
 | `/translate-lang <language>` | Set the target language | `/translate-lang English` |
 | `/translate-model` | Open the model selector to choose a translation model | `/translate-model` |
 | `/translate-model reset` | Reset to using the session's current model for translation | `/translate-model reset` |
 | `/translate-status` | Show current status, target language, and model | `/translate-status` |
+| `/translate-response-toggle` | Enable or disable assistant reply translation | `/translate-response-toggle` |
+| `/translate-response-lang <language>` | Set the assistant reply translation language | `/translate-response-lang Chinese` |
+| `/translate-last-toggle` | Toggle the last assistant reply between original and translated text | `/translate-last-toggle` |
 
 ### Quick Start
 
 1. Enable translation:
    ```
-   /translate-toggle
+   /translate-all-toggle
    ```
+   This turns on both prompt translation and assistant reply translation. Run it again to turn both off.
 
 2. Set your target language (default is `English`):
    ```
@@ -72,7 +78,14 @@ Four slash commands control the extension:
    ```
    This opens Pi's built-in model selector. The model you pick here is used **only** for translation — your main coding model stays unchanged. Run `/translate-model reset` to go back to the session model.
 
-4. Type naturally in your preferred language. The extension translates your prompt before the agent sees it.
+4. *(Optional)* Translate assistant replies after they finish:
+   ```
+   /translate-response-toggle
+   /translate-response-lang Chinese
+   ```
+   The visible AI reply switches to the translation, while Pi keeps the original reply in the conversation context. Use `/translate-last-toggle` to switch the latest translated reply between original and translated text.
+
+5. Type naturally in your preferred language. The extension translates your prompt before the agent sees it.
 
 ### Example Flow
 
@@ -99,7 +112,9 @@ State is stored in `extensions/state.json` inside the package directory:
 {
   "enabled": true,
   "targetLang": "English",
-  "translateModel": "anthropic/claude-4-5-haiku"
+  "translateModel": "anthropic/claude-4-5-haiku",
+  "responseEnabled": true,
+  "responseTargetLang": "Chinese"
 }
 ```
 
@@ -124,6 +139,7 @@ extensions/
 - **Loop Prevention** — Messages injected by the extension itself are skipped to avoid infinite translation loops
 - **Graceful Degradation** — If translation fails or no model is available, the original message is passed through unchanged
 - **Minimal Prompt** — The translation system prompt is carefully tuned to preserve technical content while translating only natural language
+- **Display-Only Reply Translation** — Assistant replies are translated in the TUI after completion, but the stored session message stays original so future context is not polluted by display translations
 
 ## Contributing
 
