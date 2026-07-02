@@ -99,7 +99,7 @@ function unwrapTranslatingPrompt(text: string): string | undefined {
 
 function getUserMessagePlainText(message: {
   role: string;
-  content: unknown;
+  content?: unknown;
 }): string {
   if (message.role !== "user") {
     return "";
@@ -122,7 +122,7 @@ function getUserMessagePlainText(message: {
 
 function getAssistantMessagePlainText(message: {
   role: string;
-  content: unknown;
+  content?: unknown;
 }): string {
   if (message.role !== "assistant") {
     return "";
@@ -144,7 +144,7 @@ function getAssistantMessagePlainText(message: {
 }
 
 function setUserMessagePlainText(
-  message: { role: string; content: unknown },
+  message: { role: string; content?: unknown },
   text: string,
 ): void {
   if (message.role !== "user") {
@@ -249,7 +249,7 @@ function translateOnce(
 function getTranslateModel(
   state: ExtensionState,
   ctx: Pick<ExtensionContext, "modelRegistry" | "model">,
-): Model | undefined {
+): Model<any> | undefined {
   if (state.translateModel) {
     const [provider, ...idParts] = state.translateModel.split("/");
     const modelId = idParts.join("/");
@@ -262,10 +262,10 @@ function getTranslateModel(
 }
 
 async function resolveStreamOptions(
-  model: Model | undefined,
+  model: Model<any> | undefined,
   ctx: Pick<ExtensionContext, "modelRegistry" | "signal">,
 ): Promise<
-  | { ok: true; model: Model; streamOptions: SimpleStreamOptions }
+  | { ok: true; model: Model<any>; streamOptions: SimpleStreamOptions }
   | { ok: false; reason: string }
 > {
   if (!model) {
@@ -292,8 +292,8 @@ async function resolveStreamOptions(
 }
 
 function findLastUserMessage(
-  messages: ReadonlyArray<{ role: string; content: unknown }>,
-): { role: string; content: unknown } | undefined {
+  messages: ReadonlyArray<{ role: string; content?: unknown }>,
+): { role: string; content?: unknown } | undefined {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
     if (m.role === "user") {
@@ -305,7 +305,7 @@ function findLastUserMessage(
 
 /** Translate in-place when content is our `[Translating your Prompt...] :` wrapper (live message object). */
 async function translateWrappedUserMessageIfNeeded(
-  msg: { role: string; content: unknown },
+  msg: { role: string; content?: unknown },
   ctx: Pick<ExtensionContext, "modelRegistry" | "model" | "signal" | "hasUI" | "ui">,
   state: ExtensionState,
   translateInflight: Map<string, Promise<string>>,
@@ -416,7 +416,7 @@ function patchUserBubbleMarkdown(root: unknown, previousPlain: string, newPlain:
   }
   const blocks: Markdown[] = [];
   collectMarkdownInstances(root, blocks);
-  const hits = blocks.filter((md) => md.text === previousPlain);
+  const hits = blocks.filter((md) => (md as unknown as { text?: string }).text === previousPlain);
   const target = hits[hits.length - 1];
   target?.setText(newPlain);
 }
@@ -557,7 +557,7 @@ export default function (pi: ExtensionAPI) {
         return;
       }
 
-      const model = await ctx.ui.custom<Model | undefined>((tui, _theme, _kb, done) => {
+      const model = await ctx.ui.custom<Model<any> | undefined>((tui, _theme, _kb, done) => {
         const settingsManager = SettingsManager.inMemory();
         const currentModel = getTranslateModel(state, ctx);
         const selector = new ModelSelectorComponent(
