@@ -501,6 +501,7 @@ export default function (pi: ExtensionAPI) {
       }
 
       try {
+        ctx.ui.notify(`Translating response to ${state.responseTargetLang}...`, "info");
         const translated = await translateOnce(
           original,
           state.responseTargetLang,
