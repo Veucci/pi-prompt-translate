@@ -418,15 +418,19 @@ function collectMarkdownInstances(node: unknown, out: Markdown[]): void {
 }
 
 /** Match the bubble that still shows `previousPlain`, then swap to `newPlain`. */
-function patchMessageBubbleMarkdown(root: unknown, previousPlain: string, newPlain: string): void {
+function patchMessageBubbleMarkdown(root: unknown, previousPlain: string, newPlain: string): boolean {
   if (!root || previousPlain === newPlain) {
-    return;
+    return false;
   }
   const blocks: Markdown[] = [];
   collectMarkdownInstances(root, blocks);
   const hits = blocks.filter((md) => (md as unknown as { text?: string }).text === previousPlain);
   const target = hits[hits.length - 1];
-  target?.setText(newPlain);
+  if (!target) {
+    return false;
+  }
+  target.setText(newPlain);
+  return true;
 }
 
 // ------------------------------------------------------------------------------
@@ -469,7 +473,14 @@ export default function (pi: ExtensionAPI) {
       return;
     }
 
+    if (!ctx.hasUI) {
+      return;
+    }
     capturePiRootTui(ctx);
+    if (!piRootTui) {
+      return;
+    }
+    const root = piRootTui;
 
     void (async () => {
       const model = getTranslateModel(state, ctx);
@@ -498,14 +509,14 @@ export default function (pi: ExtensionAPI) {
           translateInflight,
         );
 
-        lastAssistantTranslation = {
-          original,
-          translated,
-          showingTranslated: translated !== original,
-        };
-
-        patchMessageBubbleMarkdown(piRootTui, original, translated);
-        piRootTui?.requestRender();
+        if (patchMessageBubbleMarkdown(root, original, translated)) {
+          lastAssistantTranslation = {
+            original,
+            translated,
+            showingTranslated: true,
+          };
+          root.requestRender();
+        }
       }
       catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -655,6 +666,11 @@ export default function (pi: ExtensionAPI) {
       }
 
       capturePiRootTui(ctx);
+      if (!piRootTui) {
+        ctx.ui.notify("Cannot toggle assistant reply: UI unavailable", "warning");
+        return;
+      }
+      const root = piRootTui;
 
       const previous = lastAssistantTranslation.showingTranslated
         ? lastAssistantTranslation.translated
@@ -663,8 +679,11 @@ export default function (pi: ExtensionAPI) {
         ? lastAssistantTranslation.original
         : lastAssistantTranslation.translated;
 
-      patchMessageBubbleMarkdown(piRootTui, previous, next);
-      piRootTui?.requestRender();
+      if (!patchMessageBubbleMarkdown(root, previous, next)) {
+        ctx.ui.notify("Could not find assistant reply to toggle", "warning");
+        return;
+      }
+      root.requestRender();
       lastAssistantTranslation.showingTranslated = !lastAssistantTranslation.showingTranslated;
 
       ctx.ui.notify(
